@@ -1,11 +1,11 @@
-"""Behavioral checks for the in-order endpoint protocol, without escrow."""
+"""Behavioral checks for the endpoint protocol, with government access and out-of-order support."""
 
 from pathlib import Path
 import sys
 import unittest
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / 'src'))
-from lib import generate_ecdsa, sign_with_ecdsa
+from lib import generate_ecdsa, generate_eg, sign_with_ecdsa
 from messenger import MessengerClient
 
 
@@ -16,9 +16,10 @@ def flip_first_byte(data):
 class EndpointReviewTests(unittest.TestCase):
     def setUp(self):
         self.ca = generate_ecdsa()
+        self.gov = generate_eg()
 
     def clients(self, *names):
-        clients = {name: MessengerClient(self.ca['public'], b'') for name in names}
+        clients = {name: MessengerClient(self.ca['public'], self.gov['public']) for name in names}
         for name, client in clients.items():
             certificate = client.generate_certificate(name)
             signature = sign_with_ecdsa(self.ca['private'], str(certificate))
@@ -93,20 +94,20 @@ class EndpointReviewTests(unittest.TestCase):
     def test_invalid_signature_does_not_replace_accepted_certificate(self):
         clients = self.clients('alice', 'bob')
         alice, bob = clients['alice'], clients['bob']
-        impostor = MessengerClient(self.ca['public'], b'')
+        impostor = MessengerClient(self.ca['public'], self.gov['public'])
         invalid_replacement = impostor.generate_certificate('bob')
         good_signature = sign_with_ecdsa(self.ca['private'], str(bob.generate_certificate('bob')))
         with self.assertRaises(ValueError):
             alice.receive_certificate(invalid_replacement, good_signature)
         self.deliver(clients, 'alice', 'bob', 'using the original certificate')
 
-    def test_out_of_order_is_rejected_and_can_be_retried_in_order(self):
+    def test_out_of_order_is_accepted_and_late_message_decrypts_once(self):
         clients = self.clients('alice', 'bob')
         alice, bob = clients['alice'], clients['bob']
         self.deliver(clients, 'alice', 'bob', 'start')
         first = alice.send_message('bob', 'first queued')
         second = alice.send_message('bob', 'second queued')
-        with self.assertRaises(ValueError):
-            bob.receive_message('alice', second)
-        self.assertEqual(bob.receive_message('alice', first), 'first queued')
         self.assertEqual(bob.receive_message('alice', second), 'second queued')
+        self.assertEqual(bob.receive_message('alice', first), 'first queued')
+        with self.assertRaises(ValueError):
+            bob.receive_message('alice', first)
